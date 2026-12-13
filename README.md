@@ -1,3 +1,5 @@
+![Missing Translations](docs/images/banner.svg)
+
 # experius/module-missingtranslations
 
 Magento 2 module **`Experius_MissingTranslations`** (`registration.php`) that scans the codebase for translatable strings, generates CSV files of missing translations, imports translations into Magento’s database (`translation` table), and provides an admin UI to view and edit them.
