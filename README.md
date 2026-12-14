@@ -120,18 +120,27 @@ Run `bin/magento setup:di:compile` and static content deployment when your deplo
 
 Example with defaults: `app/i18n/experius/missing/nl_NL.csv`.
 
+Admin configuration labels (same paths as the table):
+
+- **Language vendor for missing translations** — `Stores → Settings → Configuration → General → General → Locale Options`
+- **Existing translations cron enabled** — same group
+- **Missing translations cron enabled** — same group
+
 ---
 
 ## Features and usage
 
-### Recommended workflow
+### Recommended minimum usage
 
-1. Generate missing-translation CSVs per locale (CLI).
-2. Import existing and/or missing strings into the database (CLI or cron).
-3. Edit in **Stores → Translations → Database / Inline**.
-4. Optionally enable cron so new strings are imported nightly (global scope, all store-configured locales).
+1. **CSV file for missing translations** — run `experius_missingtranslations:collect` per locale (see below).
+2. **Manually — collect and import** — run `existing-translations-to-database` and/or `missing-translations-to-database` for those locales.
+3. **Cronjob — collect and import (optional)** — enable the two cron flags under **Locale Options** so new strings are imported nightly (disabled until you set them to **Yes**).
 
 ### Missing translations → CSV
+
+The generated CSV contains the **original string** and an **empty** translation value.
+
+#### Command
 
 ```bash
 php bin/magento experius_missingtranslations:collect [-m|--magento] [-l|--locale="..."] [-s|--store="..."] [directory]
@@ -152,26 +161,61 @@ php bin/magento experius_missingtranslations:collect --magento --locale nl_NL
 
 Collection uses parsers for **PHP, HTML, JS, and XML** (`Module\I18n\ServiceLocator`). Phrases without a translation for the locale are written to the output CSV.
 
-**Usage ideas:**
+#### Usage 1 — Transform a fully translated file into a language pack
 
-1. **Translation agency:** Complete the CSV externally; optionally repackage as a language pack (`language.xml`, `registration.php`).
-2. **File layout for missing phrases:** `app/i18n/{Vendor}/missing/{locale}.csv` (vendor from **Language vendor for missing translations**).
-3. **Database:** Import via CLI or cron below.
+Send the CSV to a **translation agency** to complete the shop’s translations. After the file is fully translated, you can turn it into a language pack by **removing the `missing` path segment** (directory/filename layout) and adding a `language.xml` and `registration.php` as for any Magento language pack.
 
-### Database translations (existing and missing)
+#### Usage 2 — Translate missing strings through the admin (CSV on disk)
 
-Imports only keys **not already** in the database for the given `store_id` and `locale`. Sets `different` to `0` when translate equals original, else `1`.
+Besides a language pack, you can add translations in the admin under **Stores → Translations → Database / Inline**. Flows that read phrases from the missing CSV on disk expect the file at:
+
+`app/i18n/{Vendor}/missing/{locale_code}.csv`
+
+Example: `app/i18n/experius/missing/nl_NL.csv` (use your configured **Language vendor for missing translations** instead of `experius` when different).
+
+#### Usage 3 — Import missing translations into the database
+
+See **Translations to database (existing and missing)** below.
+
+### Translations to database (existing and missing)
+
+In addition to gathering missing translations, this module supports **database translation** (Magento’s database / formerly “inline” translate storage in the `translation` table). That lets merchants edit translations in the admin without deploying CSV files.
+
+Imports only keys **not already** in the database for the given `store_id` and `locale`. On insert, `different` is set to `1` when the translated string differs from the original, and `0` when they are equal (`TranslationCollector::createNewTranslations`).
+
+#### Cronjob — collect and import
+
+Nightly import runs only when the matching config flag is **Yes**; **by default both cron jobs are disabled** (no default in `config.xml`). Imports run on **global scope** (`store_id = 0`) for every locale used on at least one store view (`general/locale/code` per store).
+
+**Existing CSV translations** — job `experius_missingtranslations_add_existing_to_database`, schedule `13 3 * * *` (**03:13 AM server time**). Inserts **existing** CSV translations into the database; the **original string differs from the translated string** (`different = 1` when they differ).
+
+**Missing translations** — job `experius_missingtranslations_add_missing_to_database`, schedule `23 3 * * *` (**03:23 AM server time**). Inserts **missing** translations into the database; until edited, the **original string equals the translated string** (`different = 0`).
+
+#### Manually — collect and import
 
 ```bash
 php bin/magento experius_missingtranslations:existing-translations-to-database --global --locale nl_NL
+```
+
+```bash
 php bin/magento experius_missingtranslations:missing-translations-to-database --global --locale nl_NL
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--locale` / `-l` | Required |
-| `--global` / `-g` | `store_id = 0`; do not use with `--store` |
-| `--store` / `-s` | Required when `--global` is omitted |
+| `--global` / `-g` | Saves translations at global level (`store_id = 0`) so they apply to **any store view** that uses the specified locale. Do not combine with `--store`. |
+| `--store` / `-s` | Store ID when `--global` is not used (required in that case). |
+
+**WARNING:** Per-store import (`--store [store_id]`) is **not recommended** unless translations intentionally differ for the same language across store views.
+
+Example (store-specific import):
+
+```bash
+php bin/magento experius_missingtranslations:missing-translations-to-database --store 1 --locale nl_NL
+```
+
+*(legacy)* Older READMEs referenced `experius_missingtranslations:addtodatabase`; that command **is not registered** in current `etc/di.xml`. Use `existing-translations-to-database` or `missing-translations-to-database` instead.
 
 **Existing** import: loads translations via the module’s i18n parser (`collectTranslations`). **Missing** import: reads phrases from the missing CSV file for that locale (`collectMissingTranslations`).
 
@@ -262,10 +306,10 @@ All three set area code `frontend` before processing.
 
 | Job name | Schedule | Callback | Enabled when |
 |----------|----------|----------|--------------|
-| `experius_missingtranslations_add_existing_to_database` | `13 3 * * *` | `Cron\Collect::existingTranslations` | `general/locale/cron_existing_translations` = Yes |
-| `experius_missingtranslations_add_missing_to_database` | `23 3 * * *` | `Cron\Collect::missingTranslations` | `general/locale/cron_missing_translations` = Yes |
+| `experius_missingtranslations_add_existing_to_database` | `13 3 * * *` (03:13 AM server time) | `Cron\Collect::existingTranslations` | `general/locale/cron_existing_translations` = Yes |
+| `experius_missingtranslations_add_missing_to_database` | `23 3 * * *` (03:23 AM server time) | `Cron\Collect::missingTranslations` | `general/locale/cron_missing_translations` = Yes |
 
-For each enabled job: `store_id = 0`, locales = distinct `general/locale/code` values from all store views (`Model\Config\Source\Locale`).
+For each enabled job: `store_id = 0`, locales = distinct `general/locale/code` values from all store views (`Model\Config\Source\Locale`). Disabled by default until the config flags are set to **Yes**.
 
 ### Events and plugins
 
@@ -325,6 +369,15 @@ bin/magento cache:flush
 ```
 
 Removing the module does not drop the `different` column from `translation`. Drop it manually if required.
+
+---
+
+## Planned improvements (not implemented)
+
+Historical README / product notes — **not present in the codebase today**:
+
+- Add a `user_defined` flag on the `translation` table; when an admin edits a translation, set `user_defined` to true.
+- Add a `--force` CLI option to refresh database rows that are not flagged `user_defined` from CSV changes.
 
 ---
 
